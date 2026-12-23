@@ -8,6 +8,10 @@ Just like in Stage 5, we split BY SESSION. Photos from the same SPACE hold are
 nearly identical, so putting some in train and some in val would make the test
 too easy and the score meaningless. Whole sessions go to one side or the other.
 
+We do this separately for every DAY you took photos. Each day has its own light,
+clothes and distance. If all the horse photos from one day were kept for testing,
+YOLO would never learn what horse looks like in that setup.
+
 Run it with:  .\\venv\\Scripts\\python.exe prepare_dataset.py
 It copies photos (your originals in dataset/raw/ are not touched) into dataset/yolo/.
 """
@@ -15,6 +19,7 @@ It copies photos (your originals in dataset/raw/ are not touched) into dataset/y
 import itertools
 import os
 import shutil
+from datetime import date
 
 from seals import SEAL_NAMES
 
@@ -26,6 +31,11 @@ VAL_FRACTION = 0.25   # aim to keep about a quarter of each class's photos for t
 def session_of(filename):
     """Photo names look like  tiger_s027_0005.jpg  -> session 27."""
     return int(filename.split("_s")[1].split("_")[0])
+
+
+def day_of(path):
+    """The day a photo was taken (the date the file was last changed)."""
+    return date.fromtimestamp(os.path.getmtime(path))
 
 
 def choose_val_sessions(sessions):
@@ -59,12 +69,22 @@ def main():
             continue
         photos = sorted(f for f in os.listdir(folder) if f.endswith(".jpg"))
 
-        sessions = {}
+        # Count the photos of each session, grouped by day: {day: {session: how many photos}}
+        days = {}
+        session_day = {}   # the day each session started (a session never gets split over two days)
         for photo in photos:
-            sessions[session_of(photo)] = sessions.get(session_of(photo), 0) + 1
-        val_sessions = choose_val_sessions(sessions)
+            session = session_of(photo)
+            if session not in session_day:
+                session_day[session] = day_of(os.path.join(folder, photo))
+            sessions = days.setdefault(session_day[session], {})
+            sessions[session] = sessions.get(session, 0) + 1
+
+        # Hold out about a quarter of EACH day. A day with only one session is all for training.
+        val_sessions = set()
+        for sessions in days.values():
+            val_sessions |= choose_val_sessions(sessions)
         if not val_sessions:
-            print(f"WARNING: '{name}' has only 1 session, so none of it can be used for testing!")
+            print(f"WARNING: '{name}' has only 1 session per day, so none of it can be used for testing!")
 
         counts = {"train": 0, "val": 0}
         for photo in photos:
