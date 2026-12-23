@@ -13,11 +13,36 @@ import os
 import shutil
 
 from ultralytics import YOLO, settings
+from ultralytics.models.yolo.detect import DetectionTrainer
 
 BASE_MODEL = "yolo11s.pt"            # the pre-trained starting point (a bit bigger than yolo11n; downloaded on first use)
 DATA = "dataset/yolo/data.yaml"      # made by prepare_dataset.py
 FINAL_MODEL = "models/seal_yolo.pt"  # where we keep our trained model
 EPOCHS = 80                          # one epoch = one full pass over all training photos
+
+
+def seal_score(box):
+    """Give one epoch a score, from 0 to 1. `box` holds YOLO's test results.
+    F1 says how well a seal is recognised (few misses AND few false alarms). f1_curve has
+    it for every confidence limit from 0 to 1, so its average is only high if YOLO is
+    right AND sure of itself, which the live app needs. We use the WEAKEST seal's
+    average, so one bad seal can't hide behind three good ones."""
+    return float(box.f1_curve.mean(axis=1).min()) if len(box.f1_curve) else 0.0
+
+
+class SealTrainer(DetectionTrainer):
+    """YOLO's normal trainer, but it picks the best epoch with seal_score().
+    On its own, YOLO only looks at how tightly the boxes fit, and it once kept an
+    epoch that missed a quarter of the horses."""
+
+    def validate(self):
+        best_before = self.best_fitness
+        metrics, fitness = super().validate()
+        if metrics is None:
+            return metrics, fitness
+        score = seal_score(self.validator.metrics.box)
+        self.best_fitness = score if best_before is None else max(best_before, score)
+        return metrics, score
 
 
 def main():
@@ -29,6 +54,7 @@ def main():
 
     model = YOLO(BASE_MODEL)
     model.train(
+        trainer=SealTrainer,  # our own way to pick the best epoch (see above)
         data=DATA,
         epochs=EPOCHS,
         patience=40,      # stop early if it hasn't improved for 40 epochs
@@ -60,7 +86,7 @@ def main():
         close_mosaic=15,  # turn the "photo collage" trick off for the last 15 epochs
     )
 
-    # Keep the best version (the epoch that scored best on the val photos)
+    # Keep the best version (the epoch with the best seal_score on the val photos)
     best = model.trainer.best
     shutil.copy(best, FINAL_MODEL)
     print(f"\nBest model copied to {FINAL_MODEL}")

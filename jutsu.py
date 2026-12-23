@@ -51,7 +51,8 @@ class SealSequence:
         self.history = deque(maxlen=longest)  # confirmed seals, oldest first
 
         self.candidate = None        # the seal being shown right now (None = no seal)
-        self.candidate_since = 0.0   # when it started being shown
+        self.held_for = 0.0          # how many seconds it has really been seen (missed frames don't count)
+        self.last_seen = None        # when a seal was last seen, if the hold is still going
         self.none_since = None       # when the current "no seal" stretch began (None = a seal is shown)
         self.counted = False         # did this hold already count as a confirmed seal?
         self.released = True         # have we let go since the last confirmed seal?
@@ -64,15 +65,16 @@ class SealSequence:
             return 0.0
         if self.counted:
             return 1.0
-        return min(1.0, (now - self.candidate_since) / HOLD_TIME)
+        return min(1.0, self.held_for / HOLD_TIME)
 
     def update(self, seal, now):
         """Call once per frame with the current seal name (or None) and the time in seconds.
         Returns (confirmed seal or None, jutsu name or None)."""
-        # Paused too long? Start over.
-        if self.history and now - self.last_confirm_time > SEQUENCE_TIMEOUT:
+        # Paused too long? Start over. (But not while the next seal is already being held.)
+        # We keep last_confirmed, so a seal you are STILL holding can't count again.
+        holding_next = self.candidate is not None and not self.counted
+        if self.history and not holding_next and now - self.last_confirm_time > SEQUENCE_TIMEOUT:
             self.history.clear()
-            self.last_confirmed = None
 
         # No seal this frame
         if seal is None:
@@ -82,7 +84,8 @@ class SealSequence:
             if none_for >= RELEASE_TIME:
                 self.released = True           # long enough to count as "letting go"
             # A short dropout in the middle of a hold that hasn't counted yet is
-            # forgiven: we keep the hold timer running instead of starting over.
+            # forgiven: the hold timer pauses instead of starting over.
+            self.last_seen = None
             if self.candidate is not None and not self.counted and none_for < DROPOUT_GRACE:
                 return None, None
             self.candidate = None
@@ -93,11 +96,17 @@ class SealSequence:
         # Did the shown seal change? Then the hold timer starts again.
         if seal != self.candidate:
             self.candidate = seal
-            self.candidate_since = now
+            self.held_for = 0.0
+            self.last_seen = None
             self.counted = False
 
+        # Add the time since the last frame, but only if the seal was seen in that frame too
+        if self.last_seen is not None:
+            self.held_for += now - self.last_seen
+        self.last_seen = now
+
         # A seal is shown. Has it been held long enough, and not counted yet?
-        if now - self.candidate_since < HOLD_TIME or self.counted:
+        if self.held_for < HOLD_TIME or self.counted:
             return None, None
         self.counted = True  # whatever happens below, this hold is now dealt with
 
@@ -114,7 +123,6 @@ class SealSequence:
         jutsu = self.find_match()
         if jutsu:
             self.history.clear()      # start fresh for the next jutsu
-            self.last_confirmed = None
         return seal, jutsu
 
     def find_match(self):
